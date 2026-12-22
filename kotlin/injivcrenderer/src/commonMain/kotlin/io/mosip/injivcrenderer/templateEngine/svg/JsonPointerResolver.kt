@@ -2,6 +2,7 @@ package io.mosip.injivcrenderer.templateEngine.svg
 
 import com.fasterxml.jackson.core.JsonPointer
 import com.fasterxml.jackson.databind.JsonNode
+import io.mosip.injivcrenderer.common.decodeFromBase64Url
 import io.mosip.injivcrenderer.constants.Constants.QR_CODE_FALLBACK_IMAGE_ID
 import io.mosip.injivcrenderer.constants.Constants.QR_CODE_IMAGE_ID
 import io.mosip.injivcrenderer.constants.Constants.QR_CODE_PLACEHOLDER
@@ -14,8 +15,6 @@ import io.mosip.injivcrenderer.qrCode.QrCodeGenerator.Companion.DEFAULT_FALLBACK
 import java.io.ByteArrayOutputStream
 import java.util.logging.Level
 import java.util.logging.Logger
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 class JsonPointerResolver(private val traceabilityId: String) {
     private val className = JsonPointerResolver::class.simpleName
@@ -39,20 +38,33 @@ class JsonPointerResolver(private val traceabilityId: String) {
      */
     private fun replaceInvalidImageHrefs(svg: String): String {
         return IMAGE_TAG_REGEX.replace(svg) { imageMatch ->
-            HREF_ATTR_REGEX.replace(imageMatch.value) { hrefMatch ->
-                val value = hrefMatch.groupValues[3]
-                if (isRenderableImageHref(value)) {
-                    hrefMatch.value
+            ATTRIBUTE_REGEX.replace(imageMatch.value) { attributeMatch ->
+                val (name, separator, quotedValue) = attributeMatch.destructured
+                val isHref = name.substringAfter(':').equals("href", ignoreCase = true)
+                if (!isHref || isRenderableImageHref(decodeXmlReferences(quotedValue.drop(1).dropLast(1)))) {
+                    attributeMatch.value
                 } else {
-                    val prefix = hrefMatch.groupValues[1]
-                    val quote = hrefMatch.groupValues[2]
-                    "${prefix}href=$quote${NoImagePlaceholder.DATA_URI}$quote"
+                    val quote = quotedValue.first()
+                    "$name$separator$quote${NoImagePlaceholder.DATA_URI}$quote"
                 }
             }
         }
     }
 
+    private fun decodeXmlReferences(value: String): String {
+        return XML_REFERENCE_REGEX.replace(value) { match ->
+            val reference = match.groupValues[1]
+            val codePoint = when {
+                reference.startsWith("#x") -> reference.drop(2).toIntOrNull(16) ?: 0
+                reference.startsWith("#") -> reference.drop(1).toIntOrNull() ?: 0
+                else -> XML_ENTITIES[reference]?.code ?: return@replace match.value
+            }
+            String(Character.toChars(if (Character.isValidCodePoint(codePoint)) codePoint else 0))
+        }
+    }
+
     private fun isRenderableImageHref(href: String): Boolean {
+        if (INVALID_XML_CHAR_REGEX.containsMatchIn(href)) return false
         val value = href.trim()
         return when {
             HTTP_URL_REGEX.containsMatchIn(value) -> true
@@ -71,13 +83,15 @@ class JsonPointerResolver(private val traceabilityId: String) {
         if (!mediaType.startsWith("image/")) return false
 
         val payload = content.substring(commaIndex + 1).filterNot { it.isWhitespace() }
-        val bytes = if ("base64" in metadata.drop(1)) decodeBase64(payload) else decodePercentEncoded(payload)
-        return bytes != null && isImageContent(bytes, mediaType)
+        val decodedPayload = decodePercentEncoded(payload)
+        val bytes = if ("base64" in metadata.drop(1)) decodedPayload?.let { decodeBase64(it.decodeToString()) } else decodedPayload
+        return bytes != null && isImageContent(bytes, mediaType) && canRenderImage(bytes, mediaType)
     }
 
-    @OptIn(ExperimentalEncodingApi::class)
     private fun decodeBase64(value: String): ByteArray? {
-        return if (isBase64(value)) Base64.decode(value) else null
+        val content = value.filterNot { it.isWhitespace() }
+        if (!isBase64(content)) return null
+        return runCatching { decodeFromBase64Url(content.replace('+', '-').replace('/', '_')) }.getOrNull()
     }
 
     private fun decodePercentEncoded(value: String): ByteArray? {
@@ -109,11 +123,12 @@ class JsonPointerResolver(private val traceabilityId: String) {
     }
 
     private fun isBase64(value: String): Boolean {
-        val paddingCount = value.length - value.trimEnd('=').length
-        return value.isNotEmpty() &&
-            value.length % 4 == 0 &&
-            paddingCount <= 2 &&
-            value.dropLast(paddingCount).all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' }
+        val content = value.trimEnd('=')
+        val paddingCount = value.length - content.length
+        return content.isNotEmpty() &&
+            content.length % 4 != 1 &&
+            (paddingCount == 0 || (paddingCount <= 2 && value.length % 4 == 0)) &&
+            content.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' }
     }
 
     private fun replaceVcPlaceholders(svg: String, vcJsonNode: JsonNode, element: JsonNode): String {
@@ -194,13 +209,14 @@ class JsonPointerResolver(private val traceabilityId: String) {
     companion object {
         private val PLACEHOLDER_REGEX = Regex("\\{\\{(/[^}]*)\\}\\}|\\{\\{\\}\\}")
         private val IMAGE_TAG_REGEX = Regex(
-            """<(?:[\w.-]+:)?image\b[^>]*>""",
+            """<(?:[\w.-]+:)?image\b(?:[^"'<>]++|"[^"]*+"|'[^']*+')*+>""",
             RegexOption.IGNORE_CASE
         )
-        private val HREF_ATTR_REGEX = Regex(
-            """(?<![\w.:-])((?:[\w.-]+:)?)href\s*=\s*(["'])(.*?)\2""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
+        private val ATTRIBUTE_REGEX = Regex("""(?<![^\s"'<>/=])([^\s"'<>/=]++)(\s*+=\s*+)("[^"]*+"|'[^']*+')""")
+        private val XML_REFERENCE_REGEX = Regex("&(#x[0-9A-Fa-f]+|#[0-9]+|[a-z]+);")
+        private val INVALID_XML_CHAR_REGEX =
+            Regex("""[^\t\n\r\x{20}-\x{D7FF}\x{E000}-\x{FFFD}\x{10000}-\x{10FFFF}]""")
+        private val XML_ENTITIES = mapOf("amp" to '&', "lt" to '<', "gt" to '>', "quot" to '"', "apos" to '\'')
         private val MALFORMED_PERCENT_ESCAPE_REGEX = Regex("%(?![0-9A-Fa-f]{2})")
         private val HTTP_URL_REGEX = Regex(
             """^https?://(?:[^/?#@\s]*@)?[^/?#@:\s][^/?#@\s]*(?:[/?#]|$)""",
