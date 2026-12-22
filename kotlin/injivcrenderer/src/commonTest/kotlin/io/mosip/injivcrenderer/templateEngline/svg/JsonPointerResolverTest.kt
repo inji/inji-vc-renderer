@@ -462,12 +462,12 @@ class JsonPointerResolverTest {
     @Test
     fun `data uri with image content is kept`() {
         val imageFaces = listOf(
-            "data:image/png;base64,/9j/4AAQSkZJRg==",
-            "data:image/gif;base64,R0lGODlhAQABAAAAACw=",
-            "data:image/bmp;base64,Qk0AAAAA",
-            "data:image/tiff;base64,SUkqAA==",
+            "data:image/png;base64,/9j/4AAQSkZJRgABAgAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5/ooooA//2Q==",
+            "data:image/gif;base64,R0lGODlhAQABAPAAAAAAAAAAACwAAAAAAQABAEAIBAABBAQAOw==",
+            "data:image/bmp;base64,Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+            "data:image/tiff;base64,TU0AKgAAAAgADAEAAAMAAAABAAEAAAEBAAMAAAABAAEAAAECAAMAAAADAAAAoAEDAAMAAAABAAEAAAEGAAMAAAABAAIAAAERAAQAAAABAAAAuAEVAAMAAAABAAMAAAEWAAMAAAABAAEAAAEXAAQAAAABAAAAAwEaAAUAAAABAAAAqAEbAAUAAAABAAAAsAEoAAMAAAABAAEAAAAAAAAAAAAIAAgACAAAAAAAAQAAAAEAAAABAAAAAQAAAA==",
             "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=",
-            "data:image/png,%89PNG%0D%0A%1A%0A"
+            "data:image/png,%89%50%4E%47%0D%0A%1A%0A%00%00%00%0D%49%48%44%52%00%00%00%01%00%00%00%01%08%06%00%00%00%1F%15%C4%89%00%00%00%0D%49%44%41%54%78%DA%63%FC%CF%C0%50%0F%00%04%85%01%80%84%A9%8C%21%00%00%00%00%49%45%4E%44%AE%42%60%82"
         )
 
         for (face in imageFaces) {
@@ -505,6 +505,94 @@ class JsonPointerResolverTest {
         val result = renderSvg(PORTRAIT_TEMPLATE, mapOf("face" to face))
 
         assertEquals(portraitSvg(face), result)
+    }
+
+    @Test
+    fun `base64 face image with xml references is kept`() {
+        val base64 = TINY_PNG_DATA_URI.substringAfter(",")
+        val faces = listOf(
+            "data:image/png;base64,&#105;${base64.drop(1)}",
+            "data:image/png;base64,&#x69;${base64.drop(1)}",
+            "data:image/png;base64,${base64.take(20)}&#xA;${base64.drop(20)}"
+        )
+
+        for (face in faces) {
+            val result = renderSvg(PORTRAIT_TEMPLATE, mapOf("face" to face))
+
+            assertEquals(portraitSvg(face), result, "face: $face")
+        }
+    }
+
+    @Test
+    fun `invalid xml reference in face image uses placeholder`() {
+        for (reference in listOf("&#x110000;", "&#99999999999;", "&unknown;")) {
+            val result = renderSvg(PORTRAIT_TEMPLATE, mapOf("face" to "data:image/png;base64,$reference"))
+
+            assertEquals(portraitSvg(NoImagePlaceholder.DATA_URI), result, "reference: $reference")
+        }
+    }
+
+    @Test
+    fun `face image with character not allowed in xml uses placeholder`() {
+        for (character in listOf("&#xB;", "&#11;", "&#x1F;", "&#xD800;", "&#x110000;", "\u000B")) {
+            val faces = listOf(
+                TINY_PNG_DATA_URI + character,
+                TINY_PNG_DATA_URI.replace("image/png", "image/png$character"),
+                "https://example.com/photo.png$character"
+            )
+
+            for (face in faces) {
+                val result = renderSvg(PORTRAIT_TEMPLATE, mapOf("face" to face))
+
+                assertEquals(portraitSvg(NoImagePlaceholder.DATA_URI), result, "face: $face")
+            }
+        }
+    }
+
+    @Test
+    fun `base64 face image without padding, with encoded padding or with non zero pad bits is kept`() {
+        val faces = listOf(
+            TINY_PNG_DATA_URI.removeSuffix("=="),
+            TINY_PNG_DATA_URI.replace("=", "%3D"),
+            TINY_PNG_DATA_URI.removeSuffix("g==") + "h=="
+        )
+
+        for (face in faces) {
+            val result = renderSvg(PORTRAIT_TEMPLATE, mapOf("face" to face))
+
+            assertEquals(portraitSvg(face), result, "face: $face")
+        }
+    }
+
+    @Test
+    fun `image tag with greater than sign in quoted attribute uses placeholder`() {
+        val labelResult = renderSvg("<svg><image aria-label=\"A > B\" href=\"-\"/></svg>", emptyMap())
+        val hrefResult = renderSvg(PORTRAIT_TEMPLATE, mapOf("face" to "x>"))
+
+        assertEquals("<svg><image aria-label=\"A > B\" href=\"${NoImagePlaceholder.DATA_URI}\"/></svg>", labelResult)
+        assertEquals(portraitSvg(NoImagePlaceholder.DATA_URI), hrefResult)
+    }
+
+    @Test
+    fun `incomplete svg image uses placeholder`() {
+        val incompleteFaces = listOf(
+            "data:image/svg+xml,%3Csvg",
+            "data:image/svg+xml,%3Csvg%3E%3Cbroken",
+            "data:image/svg+xml,%3Chtml%3E%3Csvg%2F%3E%3C%2Fhtml%3E"
+        )
+
+        for (face in incompleteFaces) {
+            val result = renderSvg(PORTRAIT_TEMPLATE, mapOf("face" to face))
+
+            assertEquals(portraitSvg(NoImagePlaceholder.DATA_URI), result, "face: $face")
+        }
+    }
+
+    @Test
+    fun `href text inside another attribute is unchanged`() {
+        val svg = "<svg><image aria-label='href=\"unavailable\"' href=\"https://example.com/photo.png\"/></svg>"
+
+        assertEquals(svg, renderSvg(svg, emptyMap()))
     }
 
     @Test

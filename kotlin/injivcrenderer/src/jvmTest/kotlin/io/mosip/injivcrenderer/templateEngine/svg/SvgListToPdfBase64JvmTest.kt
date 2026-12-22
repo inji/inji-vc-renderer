@@ -119,4 +119,29 @@ class SvgListToPdfBase64JvmTest {
         }
     }
 
+    @Test
+    fun `test incomplete image is replaced and produces PDF`() {
+        val mapper = ObjectMapper()
+        val renderMethod = mapper.readTree("""{"type":"TemplateRenderMethod"}""")
+        val template = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200">""" +
+            """<image width="80" height="100" xlink:href="{{/credentialSubject/face}}"/></svg>"""
+        val incompleteFaces = listOf(
+            "data:image/png;base64,iVBORw0KGgo=",
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8",
+            "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+            "data:image/gif;base64,R0lGODlhAQABAAAAACw=",
+            "data:image/bmp;base64,Qk0AAAAA",
+            "data:image/svg+xml,%3Csvg%3E%3Cbroken",
+            "data:image/png;base64,&#xB;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+
+        for (face in incompleteFaces) {
+            val vc = mapper.valueToTree<JsonNode>(mapOf("credentialSubject" to mapOf("face" to face)))
+            val svg = JsonPointerResolver("test-trace-id").replaceSvgPlaceholders(template, vc, renderMethod, "{}", null)
+
+            assertTrue(svg.contains(NoImagePlaceholder.DATA_URI), "face: $face")
+            assertTrue(svgListToPdfBase64(listOf(svg)).isNotEmpty(), "face: $face")
+        }
+    }
+
 }
